@@ -163,8 +163,13 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 items(accounts, key = { it.id }) { a ->
-                    val change = month.filter { it.t.accountId == a.id }.sumOf { if (it.t.isIncome) it.t.amount else -it.t.amount }
-                    AccountCard(a, change, cur, onSettings)
+                    val rows = month.filter { it.t.accountId == a.id }
+                    AccountCard(
+                        a,
+                        moneyIn = rows.filter { it.t.isIncome }.sumOf { it.t.amount },
+                        moneyOut = rows.filter { !it.t.isIncome }.sumOf { it.t.amount },
+                        cur = cur, onClick = onSettings,
+                    )
                 }
             }
         }
@@ -334,7 +339,9 @@ private fun cardBrush(type: String): Brush = Brush.linearGradient(
 )
 
 @Composable
-private fun AccountCard(a: AccountBalance, monthChange: Long, cur: String, onClick: () -> Unit) {
+private fun AccountCard(a: AccountBalance, moneyIn: Long, moneyOut: Long, cur: String, onClick: () -> Unit) {
+    // Current month only: what came in and went out of this account since the 1st
+    val net = moneyIn - moneyOut
     Surface(onClick = onClick, shape = RoundedCornerShape(20.dp), color = Color.Transparent, modifier = Modifier.width(196.dp).height(116.dp)) {
         Column(
             Modifier.fillMaxSize().background(cardBrush(a.type)).padding(14.dp),
@@ -345,13 +352,18 @@ private fun AccountCard(a: AccountBalance, monthChange: Long, cur: String, onCli
                 Spacer(Modifier.width(6.dp))
                 Text(a.name.uppercase(), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.White, letterSpacing = 0.8.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            val text = if (a.type == "card") {
-                if (a.balance < 0) "Owed " + money(-a.balance, cur) else money(a.balance, cur)
-            } else money(a.balance, cur)
+            val text = when {
+                a.type == "card" -> "Spent " + money(moneyOut, cur)
+                net > 0 -> "+" + money(net, cur)
+                else -> money(net, cur)
+            }
             Text(text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1)
             Text(
-                if (monthChange == 0L) "Balance · no activity this month"
-                else "Balance · this month " + (if (monthChange > 0) "+" else "") + money(monthChange, cur),
+                when {
+                    moneyIn == 0L && moneyOut == 0L -> "No activity this month"
+                    a.type == "card" -> "This month" + if (moneyIn > 0) " · paid " + money(moneyIn, cur) else ""
+                    else -> "This month · in " + money(moneyIn, cur) + " · out " + money(moneyOut, cur)
+                },
                 fontSize = 11.sp, color = Color.White.copy(alpha = 0.9f), maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }

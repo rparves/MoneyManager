@@ -22,7 +22,23 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-data class ImportResult(val added: Int, val duplicates: Int, val skipped: Int)
+data class ImportResult(val added: Int, val duplicates: Int, val skipped: Int, val from: Long? = null, val to: Long? = null) {
+    /** e.g. "Mar 2023 – Nov 2026", so the user can see where the entries landed */
+    fun range(): String? {
+        if (from == null || to == null) return null
+        val f = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
+        val z = ZoneId.systemDefault()
+        return Instant.ofEpochMilli(from).atZone(z).format(f) + " – " + Instant.ofEpochMilli(to).atZone(z).format(f)
+    }
+
+    fun message(source: String): String = buildString {
+        append("Added $added transactions $source")
+        range()?.let { append(", dated ").append(it) }
+        append(".")
+        if (duplicates > 0) append("\n$duplicates were already in the app.")
+        if (skipped > 0) append("\n$skipped rows were skipped (no readable date or amount).")
+    }
+}
 
 /** CSV export/import and full JSON backup/restore. Everything runs off the main thread. */
 object Backup {
@@ -114,10 +130,8 @@ object Backup {
                         val (rows, notes) = withContext(Dispatchers.IO) { readRealbyte(db, tables) }
                         val r = importRows(ctx, rows)
                         buildString {
-                            append("Added ${r.added} transactions from the Money Manager backup")
-                            if (r.duplicates > 0) append(", ${r.duplicates} were already here")
-                            if (r.skipped > 0) append(", ${r.skipped} rows skipped")
-                            notes.forEach { append(". ").append(it) }
+                            append(r.message("from the Money Manager backup"))
+                            notes.forEach { append("\n").append(it).append(".") }
                         }
                     }
                     "ZINOUTCOME" in upper -> throw IllegalArgumentException(
@@ -241,14 +255,23 @@ object Backup {
         val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
         val zone = ZoneId.systemDefault()
 
-        fun dateText(raw: String): String {
-            val n = raw.toDoubleOrNull() ?: return raw // already text like 2024-05-03 13:22:00
-            val ms = when {
-                n > 1e11 -> n.toLong()          // epoch milliseconds
-                n > 1e8 -> (n * 1000).toLong()   // epoch seconds
-                else -> return raw
-            }
-            return Instant.ofEpochMilli(ms).atZone(zone).format(fmt)
+        val earliest = LocalDate.of(1990, 1, 1)
+        val latest = LocalDate.now().plusYears(2)
+        /** Returns a "yyyy-MM-dd HH:mm" string, or null if the value isn't a plausible date. */
+        fun dateText(raw: String): String? {
+            if (raw.isBlank()) return null
+            val n = raw.toDoubleOrNull()
+            val dt = when {
+                n == null -> parseDate(raw)?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDateTime() }
+                n > 1e11 -> Instant.ofEpochMilli(n.toLong()).atZone(zone).toLocalDateTime()   // epoch milliseconds
+                n in 19000101.0..21001231.0 -> runCatching {                                  // yyyymmdd
+                    val v = n.toLong(); LocalDate.of((v / 10000).toInt(), ((v / 100) % 100).toInt(), (v % 100).toInt()).atTime(12, 0)
+                }.getOrNull()
+                n > 1e8 -> Instant.ofEpochMilli((n * 1000).toLong()).atZone(zone).toLocalDateTime() // epoch seconds
+                else -> null
+            } ?: return null
+            if (dt.toLocalDate().isBefore(earliest) || dt.toLocalDate().isAfter(latest)) return null
+            return dt.format(fmt)
         }
 
         val rows = mutableListOf(listOf("Date", "Type", "Account", "Category", "Subcategory", "Amount", "Note"))
@@ -264,7 +287,7 @@ object Backup {
                     else -> continue
                 }
                 val isIncome = c.text(type) == "0"
-                val date = dateText(c.text(wdate).ifBlank { c.text(zdate) })
+                val date = dateText(c.text(zdate)) ?: dateText(c.text(wdate)) ?: ""
                 val cat = cats[c.text(ctg)]
                 val parent = cat?.parent?.takeIf { it.isNotBlank() && it != "0" && it != "-1" }?.let { cats[it] }
                 val catName = parent?.name ?: cat?.name ?: ""
@@ -460,7 +483,7 @@ object Backup {
             out.add(t)
         }
         if (out.isNotEmpty()) dao.insertTxns(out)
-        return ImportResult(out.size, dup, skipped)
+        return ImportResult(out.size, dup, skipped, out.minOfOrNull { it.date }, out.maxOfOrNull { it.date })
     }
 
     // ---------- JSON backup ----------

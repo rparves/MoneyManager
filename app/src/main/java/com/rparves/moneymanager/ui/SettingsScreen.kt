@@ -113,13 +113,14 @@ fun SettingsScreen(onBack: () -> Unit, onCategories: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
 
     fun toast(msg: String) = Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+    var resultMsg by remember { mutableStateOf<String?>(null) }
     fun runTask(block: suspend () -> String) {
         if (busy) return
         busy = true
         scope.launch {
             val msg = runCatching { block() }.getOrElse { "Something went wrong: ${it.message ?: it.javaClass.simpleName}" }
             busy = false
-            toast(msg)
+            resultMsg = msg
         }
     }
 
@@ -149,12 +150,7 @@ fun SettingsScreen(onBack: () -> Unit, onCategories: () -> Unit) {
     }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) runTask {
-            val r = Backup.importFile(ctx, uri)
-            buildString {
-                append("Imported ${r.added} transactions")
-                if (r.duplicates > 0) append(", ${r.duplicates} already existed")
-                if (r.skipped > 0) append(", ${r.skipped} rows skipped")
-            }
+            Backup.importFile(ctx, uri).message("from the file")
         }
     }
     val backupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -446,6 +442,14 @@ fun SettingsScreen(onBack: () -> Unit, onCategories: () -> Unit) {
                 }) { Text("Restore", color = ex.expense, fontWeight = FontWeight.Medium) }
             },
             dismissButton = { TextButton(onClick = { pendingRestore = null }) { Text("Cancel") } },
+        )
+    }
+
+    resultMsg?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { resultMsg = null },
+            text = { Text(msg) },
+            confirmButton = { TextButton(onClick = { resultMsg = null }) { Text("OK") } },
         )
     }
 

@@ -362,7 +362,7 @@ fun SettingsScreen(onBack: () -> Unit, onCategories: () -> Unit) {
                 NavRow(Icons.Outlined.Storage, "Export SQLite database", "The full database as a .sqlite file") {
                     sqliteExportLauncher.launch("MoneyManager-$today.sqlite")
                 }
-                NavRow(Icons.Outlined.Storage, "Import SQLite database", "Replaces the data on this phone") {
+                NavRow(Icons.Outlined.Storage, "Import SQLite database", "This app's .sqlite, or a Money Manager .mmbak backup") {
                     sqliteImportLauncher.launch(arrayOf("*/*"))
                 }
             }
@@ -453,11 +453,17 @@ fun SettingsScreen(onBack: () -> Unit, onCategories: () -> Unit) {
         AlertDialog(
             onDismissRequest = { pendingSqlite = null },
             title = { Text("Import this database?") },
-            text = { Text("All transactions, categories, accounts, goals and bills in the app will be replaced by the ones in this file. Consider exporting first.") },
+            text = {
+                Text(
+                    "A database exported from this app replaces everything in the app (transactions, categories, accounts, goals and bills).\n\n" +
+                        "A backup from the Realbyte Money Manager app (.mmbak) is added to your current data instead, skipping anything already here.\n\n" +
+                        "Consider exporting a copy first."
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     pendingSqlite = null
-                    runTask { "Imported ${Backup.importSqlite(ctx, uri)} transactions from the database" }
+                    runTask { Backup.importSqlite(ctx, uri) }
                 }) { Text("Import", color = ex.expense, fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = { TextButton(onClick = { pendingSqlite = null }) { Text("Cancel") } },

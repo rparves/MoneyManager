@@ -86,55 +86,199 @@ object Backup {
     private fun Cursor.str(col: String): String = getColumnIndex(col).let { if (it < 0 || isNull(it)) "" else getString(it) }
     private fun Cursor.longOrNull(col: String): Long? = getColumnIndex(col).let { if (it < 0 || isNull(it)) null else getLong(it) }
 
-    /** Reads a Money Manager .sqlite file and replaces all data in the app with it. Returns transactions restored. */
-    suspend fun importSqlite(ctx: Context, uri: Uri): Int {
+    /**
+     * Imports a SQLite file. Two kinds are understood:
+     * - a database exported from this app: replaces all data (like restoring a backup);
+     * - a Realbyte "Money Manager" backup (.mmbak, plain or zipped): its income and expenses are ADDED to yours.
+     * Returns a message for the user.
+     */
+    suspend fun importSqlite(ctx: Context, uri: Uri): String {
         val tmp = File(ctx.cacheDir, "import-${System.currentTimeMillis()}.db")
-        val data = withContext(Dispatchers.IO) {
-            (ctx.contentResolver.openInputStream(uri) ?: error("Couldn't open the file")).use { i -> tmp.outputStream().use { i.copyTo(it) } }
-            val head = tmp.inputStream().use { it.readNBytesCompat(16) }
-            require(String(head, Charsets.US_ASCII).startsWith("SQLite format 3")) { "This isn't a SQLite database file" }
-            val db = SQLiteDatabase.openDatabase(tmp.path, null, SQLiteDatabase.OPEN_READWRITE)
+        try {
+            withContext(Dispatchers.IO) { copySqliteTo(ctx, uri, tmp) }
+            val db = withContext(Dispatchers.IO) { SQLiteDatabase.openDatabase(tmp.path, null, SQLiteDatabase.OPEN_READWRITE) }
             try {
-                fun cols(t: String): Set<String> = db.rawQuery("PRAGMA table_info(`$t`)", null).use { c ->
-                    buildSet { while (c.moveToNext()) add(c.getString(1)) }
-                }
-                val need = mapOf(
-                    "transactions" to listOf("id", "isIncome", "amount", "categoryId", "accountId", "date"),
-                    "accounts" to listOf("id", "name"),
-                    "categories" to listOf("id", "name", "isIncome", "color"),
-                )
-                need.forEach { (t, c) -> require(cols(t).containsAll(c)) { "This SQLite file isn't a Money Manager database" } }
-                val hasGoals = cols("goals").containsAll(listOf("id", "name", "target"))
-                val hasBills = cols("bills").containsAll(listOf("id", "name", "amount", "dueDay"))
-
-                val accounts = db.rawQuery("SELECT * FROM accounts", null).use { c ->
-                    buildList { while (c.moveToNext()) add(Account(c.long("id"), c.str("name"), c.longOrNull("initial") ?: 0, c.str("type").ifBlank { "cash" })) }
-                }
-                require(accounts.isNotEmpty()) { "The database has no accounts" }
-                val categories = db.rawQuery("SELECT * FROM categories", null).use { c ->
-                    buildList { while (c.moveToNext()) add(Category(c.long("id"), c.str("name"), c.long("isIncome") != 0L, c.long("color"), c.longOrNull("parentId"))) }
-                }
-                val txns = db.rawQuery("SELECT * FROM transactions", null).use { c ->
-                    buildList {
-                        while (c.moveToNext()) add(
-                            Txn(c.long("id"), c.long("isIncome") != 0L, c.long("amount"), c.long("categoryId"), c.long("accountId"), c.str("note"), c.long("date"), c.longOrNull("subId"))
-                        )
+                val tables = withContext(Dispatchers.IO) {
+                    db.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table'", null).use { c ->
+                        buildList { while (c.moveToNext()) add(c.getString(0)) }
                     }
                 }
-                val goals = if (!hasGoals) emptyList() else db.rawQuery("SELECT * FROM goals", null).use { c ->
-                    buildList { while (c.moveToNext()) add(Goal(c.long("id"), c.str("name"), c.long("target"), c.longOrNull("saved") ?: 0)) }
+                val upper = tables.map { it.uppercase() }.toSet()
+                return when {
+                    "TRANSACTIONS" in upper && "ACCOUNTS" in upper && "CATEGORIES" in upper -> {
+                        val data = withContext(Dispatchers.IO) { readOwn(db) }
+                        withContext(Dispatchers.IO) { ctx.app().dao.replaceAll(data.accounts, data.categories, data.txns, data.goals, data.bills) }
+                        "Restored ${data.txns.size} transactions from the database"
+                    }
+                    "INOUTCOME" in upper -> {
+                        val (rows, notes) = withContext(Dispatchers.IO) { readRealbyte(db, tables) }
+                        val r = importRows(ctx, rows)
+                        buildString {
+                            append("Added ${r.added} transactions from the Money Manager backup")
+                            if (r.duplicates > 0) append(", ${r.duplicates} were already here")
+                            if (r.skipped > 0) append(", ${r.skipped} rows skipped")
+                            notes.forEach { append(". ").append(it) }
+                        }
+                    }
+                    "ZINOUTCOME" in upper -> throw IllegalArgumentException(
+                        "This is an iPhone Money Manager backup, which isn't supported yet. Export to Excel from that app and import the .xlsx instead."
+                    )
+                    else -> throw IllegalArgumentException(
+                        "This SQLite file isn't a Money Manager database. Tables found: " +
+                            tables.filterNot { it.startsWith("sqlite_") || it == "android_metadata" }.take(8).joinToString().ifBlank { "none" }
+                    )
                 }
-                val bills = if (!hasBills) emptyList() else db.rawQuery("SELECT * FROM bills", null).use { c ->
-                    buildList { while (c.moveToNext()) add(Bill(c.long("id"), c.str("name"), c.long("amount"), c.long("dueDay").toInt(), c.str("paidMonth"))) }
-                }
-                Snapshot(accounts, categories, txns, goals, bills)
             } finally {
                 db.close()
-                listOf("", "-wal", "-shm", "-journal").forEach { File(tmp.path + it).delete() }
+            }
+        } finally {
+            listOf("", "-wal", "-shm", "-journal").forEach { File(tmp.path + it).delete() }
+        }
+    }
+
+    /** Copies the picked file to [dest]; unwraps it first if it's a ZIP (some .mmbak files are zipped). */
+    private fun copySqliteTo(ctx: Context, uri: Uri, dest: File) {
+        val bytes = (ctx.contentResolver.openInputStream(uri) ?: error("Couldn't open the file")).use { it.readBytes() }
+        fun isSqlite(b: ByteArray) = b.size >= 16 && String(b, 0, 15, Charsets.US_ASCII) == "SQLite format 3"
+        val db = when {
+            isSqlite(bytes) -> bytes
+            bytes.size > 4 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte() -> {
+                var found: ByteArray? = null
+                java.util.zip.ZipInputStream(bytes.inputStream()).use { z ->
+                    var e = z.nextEntry
+                    while (e != null && found == null) {
+                        if (!e.isDirectory) { val b = z.readBytes(); if (isSqlite(b)) found = b }
+                        e = z.nextEntry
+                    }
+                }
+                found ?: throw IllegalArgumentException("The ZIP file doesn't contain a SQLite database")
+            }
+            else -> throw IllegalArgumentException("This isn't a SQLite database file")
+        }
+        dest.writeBytes(db)
+    }
+
+    private fun columns(db: SQLiteDatabase, table: String): Map<String, String> =
+        db.rawQuery("PRAGMA table_info(`$table`)", null).use { c ->
+            buildMap { while (c.moveToNext()) c.getString(1).let { put(it.uppercase(), it) } }
+        }
+
+    private fun readOwn(db: SQLiteDatabase): Snapshot {
+        val tables = db.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table'", null).use { c ->
+            buildSet { while (c.moveToNext()) add(c.getString(0)) }
+        }
+        val accounts = db.rawQuery("SELECT * FROM accounts", null).use { c ->
+            buildList { while (c.moveToNext()) add(Account(c.long("id"), c.str("name"), c.longOrNull("initial") ?: 0, c.str("type").ifBlank { "cash" })) }
+        }
+        require(accounts.isNotEmpty()) { "The database has no accounts" }
+        val categories = db.rawQuery("SELECT * FROM categories", null).use { c ->
+            buildList { while (c.moveToNext()) add(Category(c.long("id"), c.str("name"), c.long("isIncome") != 0L, c.long("color"), c.longOrNull("parentId"))) }
+        }
+        val txns = db.rawQuery("SELECT * FROM transactions", null).use { c ->
+            buildList {
+                while (c.moveToNext()) add(
+                    Txn(c.long("id"), c.long("isIncome") != 0L, c.long("amount"), c.long("categoryId"), c.long("accountId"), c.str("note"), c.long("date"), c.longOrNull("subId"))
+                )
             }
         }
-        withContext(Dispatchers.IO) { ctx.app().dao.replaceAll(data.accounts, data.categories, data.txns, data.goals, data.bills) }
-        return data.txns.size
+        val goals = if ("goals" !in tables) emptyList() else db.rawQuery("SELECT * FROM goals", null).use { c ->
+            buildList { while (c.moveToNext()) add(Goal(c.long("id"), c.str("name"), c.long("target"), c.longOrNull("saved") ?: 0)) }
+        }
+        val bills = if ("bills" !in tables) emptyList() else db.rawQuery("SELECT * FROM bills", null).use { c ->
+            buildList { while (c.moveToNext()) add(Bill(c.long("id"), c.str("name"), c.long("amount"), c.long("dueDay").toInt(), c.str("paidMonth"))) }
+        }
+        return Snapshot(accounts, categories, txns, goals, bills)
+    }
+
+    /**
+     * Realbyte Money Manager (Android) backup: ASSETS = accounts, ZCATEGORY = categories (pUid = parent),
+     * INOUTCOME = transactions with DO_TYPE 0 income, 1 expense, 3/4 transfer, 7/8 balance adjustment.
+     * Turns it into the same rows as an Excel import, so names are matched and duplicates skipped.
+     */
+    private fun readRealbyte(db: SQLiteDatabase, tables: List<String>): Pair<List<List<String>>, List<String>> {
+        fun table(name: String) = tables.firstOrNull { it.equals(name, true) }
+        fun pick(cols: Map<String, String>, vararg names: String) = names.firstNotNullOfOrNull { cols[it.uppercase()] }
+        fun Cursor.text(col: String?): String = if (col == null) "" else getColumnIndex(col).let { i -> if (i < 0 || isNull(i)) "" else getString(i).orEmpty().trim() }
+        fun deleted(c: Cursor, col: String?) = c.text(col).let { it == "1" || it.equals("true", true) }
+
+        // Accounts
+        val accounts = HashMap<String, String>()
+        table("ASSETS")?.let { t ->
+            val cols = columns(db, t)
+            val uid = pick(cols, "uid", "ZUID", "_id")
+            val name = pick(cols, "NIC_NAME", "NAME", "ZNAME", "ACC_NAME")
+            val del = pick(cols, "IS_DEL", "C_IS_DEL")
+            if (uid != null && name != null) db.rawQuery("SELECT * FROM `$t`", null).use { c ->
+                while (c.moveToNext()) if (!deleted(c, del)) accounts[c.text(uid)] = c.text(name)
+            }
+        }
+        // Categories (with parents for subcategories)
+        data class Cat(val name: String, val parent: String)
+        val cats = HashMap<String, Cat>()
+        table("ZCATEGORY")?.let { t ->
+            val cols = columns(db, t)
+            val uid = pick(cols, "uid", "ZUID", "_id")
+            val name = pick(cols, "NAME", "ZNAME")
+            val parent = pick(cols, "pUid", "PUID", "P_UID", "PARENT_UID")
+            val del = pick(cols, "IS_DEL", "C_IS_DEL")
+            if (uid != null && name != null) db.rawQuery("SELECT * FROM `$t`", null).use { c ->
+                while (c.moveToNext()) if (!deleted(c, del)) cats[c.text(uid)] = Cat(c.text(name), c.text(parent))
+            }
+        }
+
+        val t = table("INOUTCOME")!!
+        val cols = columns(db, t)
+        val type = pick(cols, "DO_TYPE") ?: throw IllegalArgumentException("The backup's transactions table has no DO_TYPE column")
+        val wdate = pick(cols, "WDATE")
+        val zdate = pick(cols, "ZDATE")
+        val money = pick(cols, "ZMONEY", "AMOUNT_ACCOUNT", "ZAMOUNT", "AMOUNT")
+            ?: throw IllegalArgumentException("The backup's transactions table has no amount column")
+        val asset = pick(cols, "assetUid", "ASSET_UID")
+        val ctg = pick(cols, "ctgUid", "CTG_UID")
+        val content = pick(cols, "ZCONTENT")
+        val memo = pick(cols, "ZDATA", "MEMO")
+        val del = pick(cols, "IS_DEL", "C_IS_DEL")
+        val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
+        val zone = ZoneId.systemDefault()
+
+        fun dateText(raw: String): String {
+            val n = raw.toDoubleOrNull() ?: return raw // already text like 2024-05-03 13:22:00
+            val ms = when {
+                n > 1e11 -> n.toLong()          // epoch milliseconds
+                n > 1e8 -> (n * 1000).toLong()   // epoch seconds
+                else -> return raw
+            }
+            return Instant.ofEpochMilli(ms).atZone(zone).format(fmt)
+        }
+
+        val rows = mutableListOf(listOf("Date", "Type", "Account", "Category", "Subcategory", "Amount", "Note"))
+        var transfers = 0
+        var adjustments = 0
+        db.rawQuery("SELECT * FROM `$t`", null).use { c ->
+            while (c.moveToNext()) {
+                if (deleted(c, del)) continue
+                when (c.text(type)) {
+                    "0", "1" -> {}
+                    "3", "4" -> { transfers++; continue }
+                    "7", "8" -> { adjustments++; continue }
+                    else -> continue
+                }
+                val isIncome = c.text(type) == "0"
+                val date = dateText(c.text(wdate).ifBlank { c.text(zdate) })
+                val cat = cats[c.text(ctg)]
+                val parent = cat?.parent?.takeIf { it.isNotBlank() && it != "0" && it != "-1" }?.let { cats[it] }
+                val catName = parent?.name ?: cat?.name ?: ""
+                val subName = if (parent != null) cat?.name.orEmpty() else ""
+                val note = c.text(content).ifBlank { c.text(memo) }
+                val amount = c.text(money).replace(",", "")
+                rows.add(listOf(date, if (isIncome) "Income" else "Expense", accounts[c.text(asset)].orEmpty(), catName, subName, amount, note))
+            }
+        }
+        val notes = buildList {
+            if (transfers > 0) add("${transfers / 2 + transfers % 2} transfers between accounts weren't imported")
+            if (adjustments > 0) add("$adjustments balance adjustments weren't imported, so check your account balances")
+        }
+        return rows to notes
     }
 
     private class Snapshot(

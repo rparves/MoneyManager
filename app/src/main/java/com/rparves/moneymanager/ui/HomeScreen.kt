@@ -234,6 +234,23 @@ fun HomeScreen(
                 }
             }
         }
+
+        // This month's transactions, day by day
+        item {
+            Text(
+                "Transactions in ${ym.label()}", fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp),
+            )
+        }
+        if (month.isEmpty()) {
+            item {
+                Text("No transactions this month yet.", color = ex.muted, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 20.dp))
+            }
+        } else {
+            month.groupBy { it.t.date.toLocalDate() }.forEach { (d, list) ->
+                item(key = "day$d") { DayGroup(d, list, cur, onEdit) }
+            }
+        }
     }
 }
 

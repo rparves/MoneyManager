@@ -95,22 +95,11 @@ fun RecordsScreen(onEdit: (Long) -> Unit) {
         } else {
             LazyColumn(
                 Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 rows.groupBy { it.t.date.toLocalDate() }.forEach { (d, list) ->
-                    item(key = d.toString()) {
-                        Panel {
-                            DayHeader(
-                                d,
-                                list.filter { it.t.isIncome }.sumOf { it.t.amount },
-                                list.filter { !it.t.isIncome }.sumOf { it.t.amount },
-                                cur,
-                            )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            list.forEach { r -> TxnItem(r, cur) { onEdit(r.t.id) } }
-                        }
-                    }
+                    item(key = d.toString()) { DayGroup(d, list, cur, onEdit) }
                 }
             }
         }

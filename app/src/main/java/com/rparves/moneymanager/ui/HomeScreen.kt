@@ -85,15 +85,7 @@ fun HomeScreen(
         ym = YearMonth.now()
         onPauseOrDispose { }
     }
-    var listMode by rememberSaveable { mutableIntStateOf(0) } // 0 expenses, 1 income, 2 all
-    val initial by remember { dao.initialSum() }.collectAsState(0L)
-    val net by remember { dao.net() }.collectAsState(0L)
     val month by remember(ym) { val r = monthRange(ym); dao.txnsBetween(r.first, r.second) }.collectAsState(emptyList())
-    val shown = when (listMode) {
-        0 -> month.filter { !it.t.isIncome }
-        1 -> month.filter { it.t.isIncome }
-        else -> month
-    }
     val bills by remember { dao.bills() }.collectAsState(emptyList())
     val accounts by remember { dao.accountBalances() }.collectAsState(emptyList())
 
@@ -103,7 +95,15 @@ fun HomeScreen(
     val monthFrac = today.dayOfMonth.toFloat() / ym.lengthOfMonth()
     val spentFrac = if (income > 0) (expense.toFloat() / income) else if (expense > 0) 1f else 0f
     val nextBill = bills.filter { !it.isPaid(today) }.minByOrNull { it.nextDue(today) }
-    val balance = initial + net
+    val total = income - expense
+    val daysGone = if (YearMonth.from(today) == ym) today.dayOfMonth else ym.lengthOfMonth()
+    val daysLeft = (ym.lengthOfMonth() - daysGone).coerceAtLeast(0)
+    val dailyAvg = if (daysGone > 0) expense / daysGone else 0L
+    val topCats = month.filter { !it.t.isIncome }
+        .groupBy { it.t.categoryId }
+        .map { (_, l) -> Triple(l.first().catName ?: "Other", l.first().catColor, l.sumOf { it.t.amount }) }
+        .sortedByDescending { it.third }
+        .take(5)
     val greeting = when (LocalTime.now().hour) {
         in 5..11 -> "Good morning"
         in 12..16 -> "Good afternoon"
@@ -131,22 +131,26 @@ fun HomeScreen(
             }
         }
 
+        // This month's Income / Expenses / Total
+        item {
+            Panel(Modifier.padding(horizontal = 20.dp)) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 16.dp)) {
+                    SummaryCell("Income", money(income, cur), ex.income, Modifier.weight(1f))
+                    Box(Modifier.width(1.dp).height(44.dp).background(ex.border).align(Alignment.CenterVertically))
+                    SummaryCell("Expenses", money(expense, cur), ex.expense, Modifier.weight(1f))
+                    Box(Modifier.width(1.dp).height(44.dp).background(ex.border).align(Alignment.CenterVertically))
+                    SummaryCell("Total", money(total, cur), MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
+                }
+            }
+        }
+
         // Ring hero
         item {
             Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                 SpendRing(spentFrac, monthFrac, income > 0, Modifier.size(152.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Column {
-                        Text("Balance", fontSize = 12.sp, color = ex.muted)
-                        val whole = money(balance, cur).substringBeforeLast('.')
-                        val dec = money(balance, cur).substringAfterLast('.', "00")
-                        Row(verticalAlignment = Alignment.Bottom) {
-                            Text(whole, fontSize = 27.sp, fontWeight = FontWeight.Light, letterSpacing = (-0.5).sp, maxLines = 1)
-                            Text(".$dec", fontSize = 16.sp, fontWeight = FontWeight.Light, color = ex.muted, modifier = Modifier.padding(bottom = 3.dp))
-                        }
-                    }
-                    Legend(ex.expense, "Spent", short(expense, cur))
-                    Legend(ex.income, "Income", short(income, cur))
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Stat("Daily average spend", money(dailyAvg, cur))
+                    Stat("Days left in ${ym.month.name.lowercase().replaceFirstChar { it.uppercase() }}", daysLeft.toString())
                     Text("${(monthFrac * 100).toInt()}% of the month gone", fontSize = 11.sp, color = ex.muted)
                 }
             }
@@ -196,52 +200,57 @@ fun HomeScreen(
             }
         }
 
+        // Where this month's money went
         item {
             Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("This month", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            when (listMode) {
-                                0 -> "${shown.size} expenses · ${money(expense, cur)}"
-                                1 -> "${shown.size} income entries · ${money(income, cur)}"
-                                else -> "${shown.size} entries"
-                            },
-                            fontSize = 12.sp, color = ex.muted,
-                        )
-                    }
-                    TextButton(onClick = onSeeAll) { Text("Past months", color = ex.expense) }
+                    Text("Top spending this month", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onSeeAll) { Text("All transactions", color = ex.expense) }
                 }
-                Segmented(listOf("Expenses", "Income", "All"), listMode, { listMode = it })
-            }
-        }
-        if (shown.isEmpty()) {
-            item {
-                Text(
-                    when (listMode) {
-                        1 -> "No income recorded in ${ym.label()} yet."
-                        else -> "Nothing spent in ${ym.label()} yet. Tap + to add an expense, or scan a receipt."
-                    },
-                    color = ex.muted, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 20.dp),
-                )
-            }
-        } else {
-            shown.groupBy { it.t.date.toLocalDate() }.forEach { (d, list) ->
-                item(key = "d$d") {
-                    Column {
-                        Row(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 2.dp)) {
-                            Text(relativeDay(d), fontSize = 12.sp, color = ex.muted, modifier = Modifier.weight(1f))
-                            val dayOut = list.filter { !it.t.isIncome }.sumOf { it.t.amount }
-                            if (dayOut > 0) Text(money(dayOut, cur), fontSize = 12.sp, color = ex.muted)
-                        }
-                        list.forEachIndexed { i, r ->
-                            if (i > 0) HorizontalDivider(Modifier.padding(start = 70.dp, end = 20.dp), color = ex.border)
-                            TxnItem(r, cur) { onEdit(r.t.id) }
+                if (topCats.isEmpty()) {
+                    Text(
+                        "Nothing spent in ${ym.label()} yet. Tap + to add an expense, or scan a receipt.",
+                        color = ex.muted, fontSize = 14.sp,
+                    )
+                } else {
+                    val max = topCats.first().third.coerceAtLeast(1L)
+                    topCats.forEach { (name, color, amt) ->
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CategoryBadge(name, color, 28.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Text(name, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(money(amt, cur), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    if (expense > 0) "  ${amt * 100 / expense}%" else "",
+                                    fontSize = 12.sp, color = ex.muted,
+                                )
+                            }
+                            Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(ex.ringTrack)) {
+                                Box(Modifier.fillMaxWidth(amt.toFloat() / max).height(6.dp).clip(CircleShape).background(ex.expense))
+                            }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SummaryCell(label: String, value: String, color: Color, modifier: Modifier) {
+    Column(modifier.padding(horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(label, fontSize = 12.sp, color = LocalExtra.current.muted)
+        Spacer(Modifier.height(4.dp))
+        Text(value, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun Stat(label: String, value: String) {
+    Column {
+        Text(label, fontSize = 12.sp, color = LocalExtra.current.muted)
+        Text(value, fontSize = 20.sp, fontWeight = FontWeight.Light, maxLines = 1)
     }
 }
 

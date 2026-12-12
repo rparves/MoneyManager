@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -74,6 +75,7 @@ fun HomeScreen(
     onSeeAll: () -> Unit,
     onSettings: () -> Unit,
     onPlanner: () -> Unit,
+    onSearch: () -> Unit,
 ) {
     val app = LocalContext.current.app()
     val dao = app.dao
@@ -124,6 +126,11 @@ fun HomeScreen(
                         fontSize = 19.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
+                IconButton(
+                    onClick = onSearch,
+                    modifier = Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
+                ) { Icon(Icons.Outlined.Search, contentDescription = "Search transactions", tint = ex.expense) }
+                Spacer(Modifier.width(10.dp))
                 IconButton(
                     onClick = onSettings,
                     modifier = Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),

@@ -62,6 +62,7 @@ sealed interface Route {
     data object Planner : Route
     data object Settings : Route
     data object Categories : Route
+    data object Search : Route
     data class Edit(val id: Long? = null, val income: Boolean = false, val start: String? = null) : Route
 }
 
@@ -73,6 +74,7 @@ fun AppRoot(openAdd: MutableState<Boolean>) {
     val app = ctx.app()
     val stack = remember { mutableStateListOf<Route>(Route.Home) }
     val current = stack.last()
+    val search = remember { SearchState() }
 
     fun push(r: Route) { stack.add(r) }
     fun pop() { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
@@ -107,12 +109,14 @@ fun AppRoot(openAdd: MutableState<Boolean>) {
                         onSeeAll = { tab(Route.Records) },
                         onSettings = { push(Route.Settings) },
                         onPlanner = { tab(Route.Planner) },
+                        onSearch = { search.reset(); push(Route.Search) },
                     )
                     Route.Records -> RecordsScreen(onEdit = { push(Route.Edit(id = it)) })
                     Route.Reports -> ReportsScreen()
                     Route.Planner -> PlannerScreen()
                     Route.Settings -> SettingsScreen(onBack = { pop() }, onCategories = { push(Route.Categories) })
                     Route.Categories -> CategoriesScreen(onBack = { pop() })
+                    Route.Search -> SearchScreen(search, onBack = { pop() }, onEdit = { push(Route.Edit(id = it)) })
                     is Route.Edit -> AddEditScreen(r.id, r.income, onDone = { pop() }, start = r.start)
                 }
             }

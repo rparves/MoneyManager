@@ -6,6 +6,8 @@ A small, offline personal money manager for Android (8.0+), built with Kotlin an
 
 ## Features
 - Record expenses and income with category, account, date and note
+- Built-in calculator on the amount field (+ − × ÷ %) so totals can be worked out without leaving the app
+- Search from the Home dashboard by note, category, account or amount, with type and date filters
 - Home dashboard: total balance, this month's income and expenses, next bill, recent activity
 - Records: month-by-month daily list with day totals and search
 - Reports: week / month / year summaries, spending-by-category donut, 6-month income vs expense bars

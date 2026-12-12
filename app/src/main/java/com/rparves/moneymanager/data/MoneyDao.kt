@@ -27,6 +27,10 @@ abstract class MoneyDao {
     @Query("$ROW WHERE transactions.note LIKE :q OR c.name LIKE :q OR s.name LIKE :q OR a.name LIKE :q ORDER BY transactions.date DESC LIMIT 300")
     abstract fun search(q: String): Flow<List<TxnRow>>
 
+    /** Dashboard search: text in note / category / subcategory / account, or an exact amount (in minor units, -1 to skip). */
+    @Query("$ROW WHERE transactions.note LIKE :q OR c.name LIKE :q OR s.name LIKE :q OR a.name LIKE :q OR transactions.amount = :amount ORDER BY transactions.date DESC, transactions.id DESC LIMIT 500")
+    abstract fun find(q: String, amount: Long): Flow<List<TxnRow>>
+
     @Query("SELECT * FROM transactions WHERE id = :id")
     abstract suspend fun txn(id: Long): Txn?
 

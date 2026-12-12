@@ -8,6 +8,9 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Calculate
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Mic
@@ -126,6 +129,9 @@ fun AddEditScreen(id: Long?, startIncome: Boolean, onDone: () -> Unit, start: St
     var error by remember { mutableStateOf<String?>(null) }
     var showDate by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var showCalc by remember { mutableStateOf(false) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     val cats by remember { dao.categories() }.collectAsState(emptyList())
     val accounts by remember { dao.accounts() }.collectAsState(emptyList())
     val focus = remember { FocusRequester() }
@@ -353,6 +359,21 @@ fun AddEditScreen(id: Long?, startIncome: Boolean, onDone: () -> Unit, start: St
                             },
                         )
                     }
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        onClick = {
+                            keyboard?.hide(); focusManager.clearFocus()
+                            showCalc = true
+                        },
+                        shape = RoundedCornerShape(50),
+                        color = accent.copy(alpha = 0.14f),
+                    ) {
+                        Row(Modifier.padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.Calculate, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Calculator", color = accent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        }
+                    }
                 }
             }
 
@@ -453,6 +474,14 @@ fun AddEditScreen(id: Long?, startIncome: Boolean, onDone: () -> Unit, start: St
             },
             dismissButton = { TextButton(onClick = { showDate = false }) { Text("Cancel") } },
         ) { DatePicker(state = st) }
+    }
+
+    if (showCalc) {
+        CalculatorSheet(
+            initial = amount, cur = cur, accent = accent,
+            onUse = { amount = it; error = null; showCalc = false },
+            onDismiss = { showCalc = false },
+        )
     }
 
     if (showScanChoice) {
